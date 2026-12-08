@@ -15,8 +15,7 @@ log = get_logger("cli")
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="handshaker",
-        description="Chromatic magnitude corrections (magcor) for Roman SN photometry.",
-    )
+        description="Chromatic magnitude corrections (magcor) for Roman SN photometry.")
     p.add_argument("config", help="Path to the YAML config file.")
     p.add_argument("--mode", choices=["magcor", "polyfit"], help="Override config mode.")
     p.add_argument("-o", "--output-dir", help="Override config output directory.")

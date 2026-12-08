@@ -12,7 +12,11 @@ __version__ = "0.1.0"
 from .observation import Observation
 from .grid import WaveGrid, DEFAULT_GRID
 from .filters import get_filter, Transmission, TransmissionKind, compose
+<<<<<<< HEAD:src/__init__.py
 from .ice import get_ice_model, ReleasedIceModel, PolyfitIceModel, NoIceModel
+=======
+from .ice import get_ice_model, ReleasedIceModel, PolyfitIceModel, NoIceModel, CommIceModel, FlightIceModel
+>>>>>>> code updates:src/handshaker/__init__.py
 from .sed import synthetic_sed, kgiant_sed, SALT3SEDModel, FixedSED
 from .magcor import compute_magcor, bandpasses_on_grid, wavecor_table, EFFECTS
 from .modelspec import load_modelspec, magcor_table, attach_columns, mjd_ice_thickness, synphot_vs_snana

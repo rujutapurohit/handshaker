@@ -11,9 +11,7 @@ interface once the Roman FPA model is wired in.
 """
 
 from __future__ import annotations
-
 import warnings
-
 from .logging_utils import get_logger
 
 log = get_logger("fpa")

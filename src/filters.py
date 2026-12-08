@@ -5,13 +5,6 @@ The source of filter transmissions is kept separate behind a common interface::
     get_filter("roman_filters", root=...) -> RomanDirFilterSource  (current nominal set)
     get_filter("soc")                      -> SOCFilterSource        (not available yet)
 
-(``synthetic`` also exists as a data-free fixture for tests / the no-data demo.)
-Every source exposes the same three-method interface:
-
-    nominal(band)          -> (wave, thru)   reference / un-shifted bandpass
-    shifted(band, sca)     -> (wave, thru)   SCA-specific "chromatic" bandpass
-    available_bands()      -> list[str]
-
 so :mod:`handshaker.magcor` can compute ``mag(shifted) - mag(nominal)`` without
 knowing the provenance of the curves.
 """
@@ -123,9 +116,9 @@ class FilterSource:
     def available_bands(self):
         raise NotImplementedError
 
-    def reference(self, band):
-        """Bandpass used as the polyfit reference (defaults to the nominal one)."""
-        return self.nominal(band)
+    # def reference(self, band):
+    #     """Bandpass used as the polyfit reference (defaults to the nominal one)."""
+    #     return self.nominal(band)
 
 
 # ROMAN_FILTERS directory layout  ( thushara / soc in the future?)
@@ -231,51 +224,9 @@ _ROMAN_BANDS = {
     "W146": (14600.0, 7700.0),
 }
 
-
-class SyntheticFilterSource(FilterSource):
-    """Data-free bandpasses: soft-edged top hats built from :data:`_ROMAN_BANDS`.
-
-    Lets handshaker run end-to-end (example config, tests) with no external filter
-    files. ``shifted(band, sca)`` shifts the passband by ``shift_per_sca * sca``
-    Angstrom so the SCA/chromatic effect is nonzero and testable.
-    """
-
-    def __init__(self, shift_per_sca=6.0, edge_softness=50.0, step=10.0,
-                 bands=None, name="synthetic"):
-        self.shift_per_sca = float(shift_per_sca)
-        self.edge_softness = float(edge_softness)
-        self.step = float(step)
-        self.bands = dict(bands) if bands else dict(_ROMAN_BANDS)
-        self.name = name
-
-    def _tophat(self, center, width, shift=0.0):
-        lo, hi = center - width, center + width
-        wave = np.arange(lo, hi + self.step, self.step)
-        c = center + shift
-        half = width / 2.0
-        thru = 0.5 * (erf((wave - (c - half)) / self.edge_softness)
-                      - erf((wave - (c + half)) / self.edge_softness))
-        return wave, thru
-
-    def nominal(self, band):
-        center, width = self.bands[band]
-        wave, thru = self._tophat(center, width)
-        return Transmission(wave, thru, TransmissionKind.FULL, name=f"{band}/nominal")
-
-    def shifted(self, band, sca):
-        center, width = self.bands[band]
-        shift = 0.0 if sca is None else self.shift_per_sca * sca
-        wave, thru = self._tophat(center, width, shift=shift)
-        return Transmission(wave, thru, TransmissionKind.FULL, name=f"{band}/sca{sca}")
-
-    def available_bands(self):
-        return sorted(self.bands)
-
-
 _SOURCES = {
     "roman_filters": RomanDirFilterSource,   # the current nominal ROMAN_FILTERS set
     "soc": SOCFilterSource,                   # official SOC transmissions (not available yet)
-    "synthetic": SyntheticFilterSource,       # data-free; tests/no-data demo only
 }
 
 
