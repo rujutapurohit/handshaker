@@ -22,7 +22,11 @@ modelspec = ["uproot>=5.0", "awkward>=2.0"]   # read SNANA MODELSPEC .root (SPEC
 
 [project.scripts]
 handshaker = "handshaker.cli:main"
+handshaker-magcor = "handshaker.magcor_cli:main"
 handshaker-plot = "handshaker.plots:main"
+handshaker-snana-check = "handshaker.snana_crosscheck:main"
+handshaker-icemap = "handshaker.icecor:main"
+handshaker-icemjd = "handshaker.icecor:main_mjd"
 
 [tool.setuptools.packages.find]
 where = ["src"]

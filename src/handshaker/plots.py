@@ -1,16 +1,9 @@
-"""Plot handshaker polyfit output.
+"""Plot handshaker magcor output.
 
-Reads a polyfit output directory (``polyfit_summary.csv`` + the per-(band,
-thickness) ``polyfit_<band>_d<thk>nm.csv`` ratio tables written by
-``run_polyfit``) and makes two kinds of figure, saved under ``<output_dir>/plots``:
+``plot_magcor`` makes a 4-panel diagnostic from a magcor table (magcor vs wavecor,
+filter shift vs SCA, ice magcor vs thickness, component distributions).
 
-* ``polyfit_<band>.png`` -- for each band, the true ice ratio T(t)/T(0) (solid)
-  and its polynomial approximation (dashed) vs wavelength, one color per ice
-  thickness, with the residual (true - poly) underneath.
-* ``polyfit_summary.png`` -- RMS and max |residual| vs ice thickness, one line
-  per band: how good order N is, and where it starts to break down.
-
-Run:  python -m handshaker.plots <output_dir>
+Run:  handshaker-plot out/magcor/magcor.csv [-o magcor_diagnostics.png]
 """
 
 from __future__ import annotations
@@ -25,65 +18,6 @@ import matplotlib.pyplot as plt  # backend left as-is so notebooks keep inline d
 from .logging_utils import get_logger
 
 log = get_logger("plots")
-
-
-def plot_polyfit_output(output_dir: str, plots_dir: str | None = None) -> str:
-    """Make all polyfit plots for an output directory; return the plots dir."""
-    plots_dir = plots_dir or os.path.join(output_dir, "plots")
-    os.makedirs(plots_dir, exist_ok=True)
-
-    summary = pd.read_csv(os.path.join(output_dir, "polyfit_summary.csv"))
-    for band, g in summary.groupby("band"):
-        tables = {}
-        for row in g.itertuples():
-            tables[row.ice_thick_nm] = pd.read_csv(os.path.join(output_dir, row.table_file))
-        _plot_band(band, tables, plots_dir)
-    _plot_summary(summary, plots_dir)
-    log.info("wrote %d plots to %s", len(summary["band"].unique()) + 1, plots_dir)
-    return plots_dir
-
-
-def _plot_band(band, tables, plots_dir):
-    thicks = sorted(tables)
-    colors = plt.cm.viridis(np.linspace(0, 1, max(len(thicks), 2)))
-    fig, (ax1, ax2) = plt.subplots(2, 1, sharex=True, figsize=(8, 7),
-                                   gridspec_kw={"height_ratios": [2, 1]})
-    for c, t in zip(colors, thicks):
-        df = tables[t]
-        ax1.plot(df.WAVE, df.RATIO_TRUE, color=c, lw=1.6, label=f"{t:.0f} nm")
-        ax1.plot(df.WAVE, df.RATIO_POLY, color=c, lw=1.0, ls="--")
-        ax2.plot(df.WAVE, df.RESIDUAL, color=c, lw=1.0)
-    ax1.set_ylabel("T(t) / T(0)")
-    ax1.set_title(f"{band}: ice throughput ratio  (solid = true, dashed = polynomial)")
-    ax1.legend(title="ice thickness", fontsize=8, ncol=2)
-    ax1.grid(alpha=0.3)
-    ax2.axhline(0, color="k", lw=0.6)
-    ax2.set_ylabel("residual\n(true - poly)")
-    ax2.set_xlabel("wavelength [Å]")
-    ax2.grid(alpha=0.3)
-    fig.tight_layout()
-    path = os.path.join(plots_dir, f"polyfit_{band}.png")
-    fig.savefig(path, dpi=130)
-    plt.close(fig)
-
-
-def _plot_summary(summary, plots_dir):
-    order = int(summary["order"].iloc[0]) if "order" in summary else None
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
-    for band, g in summary.groupby("band"):
-        g = g.sort_values("ice_thick_nm")
-        axes[0].plot(g.ice_thick_nm, g.residual_rms, marker="o", label=band)
-        axes[1].plot(g.ice_thick_nm, g.max_abs_residual, marker="o", label=band)
-    for ax, title in zip(axes, ["RMS residual", "max |residual|"]):
-        ax.set_xlabel("ice thickness [nm]")
-        ax.set_ylabel(title)
-        ax.set_yscale("log")
-        ax.grid(alpha=0.3, which="both")
-    axes[0].set_title(f"polynomial fit accuracy vs thickness (order {order})")
-    axes[0].legend(fontsize=8, ncol=2)
-    fig.tight_layout()
-    fig.savefig(os.path.join(plots_dir, "polyfit_summary.png"), dpi=130)
-    plt.close(fig)
 
 
 def plot_magcor(tbl, path="magcor_diagnostics.png"):
@@ -143,12 +77,13 @@ def plot_magcor(tbl, path="magcor_diagnostics.png"):
 def main(argv=None) -> int:
     import matplotlib
     matplotlib.use("Agg")  # headless for the CLI (login node / no display)
-    p = argparse.ArgumentParser(prog="handshaker-plot", description="Plot handshaker polyfit output.")
-    p.add_argument("output_dir", help="polyfit output dir (contains polyfit_summary.csv)")
-    p.add_argument("--plots-dir", default=None, help="where to write PNGs (default <output_dir>/plots)")
+    p = argparse.ArgumentParser(prog="handshaker-plot", description="Plot a handshaker magcor table.")
+    p.add_argument("magcor_csv", help="magcor.csv written by handshaker / handshaker-magcor")
+    p.add_argument("-o", "--output", default=None, help="PNG path (default <csv dir>/magcor_diagnostics.png)")
     args = p.parse_args(argv)
-    dest = plot_polyfit_output(args.output_dir, args.plots_dir)
-    print(f"wrote plots to {dest}")
+    out = args.output or os.path.join(os.path.dirname(os.path.abspath(args.magcor_csv)), "magcor_diagnostics.png")
+    plot_magcor(pd.read_csv(args.magcor_csv), path=out)
+    print(f"wrote {out}")
     return 0
 
 

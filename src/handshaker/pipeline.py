@@ -1,9 +1,9 @@
 """Orchestration: config in -> corrections table out.
 
-Ties the pieces together for both modes described in the spec:
+``mode = magcor`` (the only mode) -> per-observation, per-effect magcor +
+``magcor_total`` and ice thickness, written to ``magcor.csv``. The ice model
+defaults to v5.
 
-* ``mode = magcor``  -> per-observation, per-effect magcor + ``magcor_total`` and
-  ice thickness, written to ``magcor.csv``.
 The config file is copied into the output directory first, for reproducibility.
 """
 
@@ -56,10 +56,9 @@ def build_calib_star(spec):
     raise ValueError(f"unknown calib_star model {model!r}")
 
 def build_ice_model(spec, filters=None):
-    spec = dict(spec or {"source": "none"})
-    source = spec.pop("source", None) or spec.pop("flag", "none")   # 'source' preferred; 'flag' legacy
-    return get_ice_model(source, response_path=spec.get("response_path"),
-                         filters=filters, order=spec.get("order", 5))
+    spec = dict(spec or {"source": "v5"})
+    source = spec.pop("source", None) or spec.pop("flag", "v5")     # 'source' preferred; 'flag' legacy
+    return get_ice_model(source, response_path=spec.get("response_path"))
 
 def build_focal_plane(spec):
     # Only the null (unverified) focal plane is available until Roman FPA geometry
@@ -140,7 +139,6 @@ def run_magcor(cfg: Config, observations, filters, sn_sed, ice_model,
     log.info("wrote %d magcor rows to %s", len(df), path)
     return df
 
-# Run confid etc 
 
 def run_magcor_modelspec(cfg, filters, ice_model, grid, dataset_path) -> pd.DataFrame:
     """magcor over a SNANA MODELSPEC .root dataset (per-observation model SEDs)."""
@@ -181,7 +179,7 @@ def run_config(cfg: Config) -> pd.DataFrame:
         return run_magcor(cfg, observations, filters, sn_sed, ice_model,
                           calib_star=calib_star, focal_plane=focal_plane, effects=effects,
                           grid=grid, reference_sca=cfg.reference_sca)
-    raise ValueError(f"unknown mode {cfg.mode!r}")
+    raise ValueError(f"unknown mode {cfg.mode!r}; the only mode is 'magcor'")
 
 
 def run(config_path: str) -> pd.DataFrame:

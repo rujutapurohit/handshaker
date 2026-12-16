@@ -2,7 +2,7 @@
 
     handshaker-magcor --modelspec CODETEST_HANDSHAKER.root \
         --filters-root /project2/.../ROMAN_FILTERS \
-        --reference-sca 2 --ice released --thickness-from-mjd -o magcor.csv
+        --reference-sca 2 --thickness-from-mjd -o magcor.csv       # ice model: v5
 
 Reads the MODELSPEC tree, computes the per-observation magcor (true filter vs the
 reference SCA, plus the wavecor-corrected mag and residual), and writes a CSV.
@@ -30,8 +30,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--filters-root", required=True, help="ROMAN_FILTERS directory")
     p.add_argument("--filter-source", default="roman_filters", help="filter source (roman_filters | soc)")
     p.add_argument("--reference-sca", type=int, default=2, help="fixed reference SCA (default 2)")
-    p.add_argument("--ice", default="thushara", choices=["thushara", "soc", "none"],
-                   help="ice model (default thushara)")
+    p.add_argument("--ice", default="v5", choices=["v5", "thushara", "comm", "soc", "none"],
+                   help="ice model (default v5)")
+    p.add_argument("--ice-model", default=None,
+                   help="model file/version for --ice (v5: h5 path; default $HANDSHAKER_V5_MODEL)")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--thickness", type=float, help="fixed ice thickness [nm] for every observation")
     g.add_argument("--thickness-from-mjd", action="store_true",
@@ -47,7 +49,7 @@ def main(argv=None) -> int:
     configure("DEBUG" if args.verbose else "INFO")
 
     filters = get_filter(args.filter_source, root=args.filters_root)
-    ice = get_ice_model(args.ice)
+    ice = get_ice_model(args.ice, response_path=args.ice_model)
     spec = load_modelspec(args.modelspec, tree=args.tree)
 
     if args.thickness_from_mjd:

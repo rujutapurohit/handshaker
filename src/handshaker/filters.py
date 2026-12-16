@@ -123,6 +123,10 @@ class FilterSource:
     def available_bands(self):
         raise NotImplementedError
 
+    def reference(self, band):
+        """Reference bandpass (defaults to the nominal one)."""
+        return self.nominal(band)
+
 
 # ROMAN_FILTERS directory layout  ( thushara / soc in the future?)
 def _load_two_column(path):

@@ -125,7 +125,7 @@ def compute_magcor(obs: Observation, sn_sed, filters, ice_model, calib_star=None
         reference = filters.nominal(band).regrid(grid)                  # nominal reference
     shifted = filters.shifted(band, obs.sca).regrid(grid)               # this obs's SCA
     thickness = float(np.asarray(ice_model.thickness_nm(obs)))
-    # band routed through so the polyfit ice model can fit per band; others ignore it.
+    # per-SCA ice ratio (v5); band is ignored by every ice model.
     ice_factor = ice_model.relative_transmission(thickness, band=band, sca=obs.sca).regrid(grid)  # PERT -> 1 outside
 
     # Effect bandpasses are now just elementwise products on the grid, all vs the
