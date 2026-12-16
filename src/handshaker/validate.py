@@ -12,7 +12,7 @@ SNANA's own synthetic photometry then gives, per epoch, an empirical correction
 
 which handshaker should reproduce with ``magcor_total``. Agreement (residual mean
 ~ 0, slope ~ 1, correlation ~ 1) means handshaker predicts what SNANA actually
-does -- i.e. it works. Overlaying the true / polyfit / wavecor predictions shows
+does -- i.e. it works. Overlaying the true / wavecor predictions shows
 which correction method tracks the empirical result.
 """
 

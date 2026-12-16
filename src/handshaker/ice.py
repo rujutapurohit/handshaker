@@ -1,10 +1,23 @@
 """Water-ice throughput model for Roman WFI.
 
-Ice depositing on the cold optics multiplies the nominal throughput by a
-wavelength-dependent, thickness-dependent factor T(t)/T(t=0). 
+Ice accreting on the cold optics multiplies the nominal throughput by a
+wavelength-dependent, thickness-dependent factor T(t)/T(t=0). handshaker treats
+that factor as a :class:`~handshaker.filters.Transmission` PERTURBATION composed
+onto the nominal bandpass.
+
+The "released" model reads the interim transmission-vs-thickness response
+delivered by the calibration group (``spectral_responses_SCA<n>.ecsv``): columns
+``T_ratio_d<thickness>nm`` giving T(t)/T(t=0) at a grid of ice thicknesses. For a
+requested thickness we linearly interpolate between the two bracketing columns,
+per wavelength. Wavelengths in the ecsv are in nm and are converted to Angstrom
+to match the filter bandpasses.
 
 Ice *thickness* per observation is taken from ``obs.ice_thickness_nm`` when
-supplied. 
+supplied. The toy deposition-vs-position/MJD model in :mod:`ice_rep_sim` (needs
+the growth-rate mosaic ``.npz``) can compute a thickness from (SCA, pixel, MJD)
+instead; that path is exposed via :meth:`ReleasedIceModel.thickness_from_position`
+but is not required for the default per-observation-thickness workflow, so the
+model runs without the mosaic file.
 """
 
 from __future__ import annotations
@@ -58,7 +71,7 @@ class IceModel:
     def relative_transmission(self, thickness_nm: float, band=None, sca=None) -> Transmission:
         """T(t)/T(0) as a PERTURBATION :class:`Transmission` (wave in Angstrom).
 
-        ``band`` is used only by models that fit per band (e.g. the polyfit model);
+        ``band`` is used only by models that fit per band;
         ``sca`` only by models whose ice ratio varies per SCA (e.g. the flight
         model). The true/none models ignore both.
         """
@@ -136,56 +149,6 @@ class ReleasedIceModel(IceModel):
         factor = np.interp(wave, pert.wave, pert.thru, left=1.0, right=1.0)
         return thru * factor
 
-
-class PolyfitIceModel(IceModel):
-    """Polynomial approximation to the released ice ratio, fit *per band*.
-
-    This is the "POLYFIT" ice model of the spec: because ice is a passband-shape
-    change (not a wavelength shift), it can't be captured by a wavecor, but an
-    Nth-order polynomial across a band *can*. For each (band, thickness) it fits the
-    true ice ratio T(t)/T(0) over the band's support and returns the polynomial
-    ratio. Feed it to magcor exactly like the true model; the difference in the
-    resulting ice magcor is the polynomial-approximation error (mag_poly - mag_true).
-    """
-
-    name = "polyfit"
-
-    def __init__(self, true_model, filters, order=5, support_frac=0.01, grid=None):
-        from .grid import DEFAULT_GRID
-        self.true = true_model
-        self.filters = filters
-        self.order = int(order)
-        self.support_frac = float(support_frac)
-        self.grid = grid or DEFAULT_GRID
-        self.sca = getattr(true_model, "sca", None)
-
-    def thickness_nm(self, obs) -> float:
-        return self.true.thickness_nm(obs)
-
-    def relative_transmission(self, thickness_nm: float, band=None, sca=None) -> Transmission:
-        true = self.true.relative_transmission(thickness_nm, sca=sca)
-        if band is None:                       # no band context -> fall back to the true ratio
-            return true
-        g = self.grid
-        nom = self.filters.nominal(band).regrid(g)
-        wave = g.wave[nom > self.support_frac * nom.max()]
-        true_on = np.interp(wave, true.wave, true.thru, left=1.0, right=1.0)
-        wmid = 0.5 * (wave.min() + wave.max())
-        whalf = 0.5 * (wave.max() - wave.min()) or 1.0
-        l = (wave - wmid) / whalf
-        poly = np.polyval(np.polyfit(l, true_on, self.order), l)
-        return Transmission(wave, poly, TransmissionKind.PERTURBATION,
-                            name=f"ice_poly{self.order}_{band}_{float(thickness_nm):.0f}nm")
-
-    def apply(self, wave, thru, obs):
-        thk = self.thickness_nm(obs)
-        thru = np.asarray(thru, dtype=float)
-        if thk <= 0:
-            return thru
-        pert = self.relative_transmission(thk, band=getattr(obs, "band", None))
-        return thru * np.interp(wave, pert.wave, pert.thru, left=1.0, right=1.0)
-
-
 class SocIceModel(ReleasedIceModel):
     """Official SOC ice response (not available yet).
 
@@ -260,6 +223,9 @@ class CommIceModel(IceModel):
             lam = np.asarray(m.wavelength_nm, float)
             R = np.asarray(m.response(sca, x, y, tg[ok], lam, gray=self.gray))[0]  # (n_time, n_wave)
             o = np.argsort(th)
+            # thickness span the model actually reaches: beyond it the table is clamped flat
+            self.swept_range = getattr(self, "swept_range", {})
+            self.swept_range[sca] = (float(th.min()), float(th.max()))
             self._tables[sca] = np.array(
                 [np.interp(self._thick, th[o], R[o, j]) for j in range(lam.size)])  # (n_wave, n_thick)
         return self._tables[sca]
@@ -295,6 +261,7 @@ class CommIceModel(IceModel):
                                           sca=getattr(obs, "sca", None))
         return thru * np.interp(wave, pert.wave, pert.thru, left=1.0, right=1.0)
 
+
 FlightIceModel = CommIceModel     # back-compat alias; the flag is 'comm'
 
 
@@ -306,11 +273,15 @@ _MODELS = {
     "comm": "comm",          # commissioning IceResponseModel: per SCA/pixel/time
     "flight": "comm",        # back-compat aliases
     "v3": "comm",
-    "polyfit": "polyfit",    # polynomial approximation to the true ice ratio, per band
-    "poly": "polyfit",
     "none": "none",
     "off": "none",
 }
+
+def mean_rate_nm_per_day(self, sca):
+        nat = self.model.native
+        dur = np.array([b - a for (_, a, b) in nat.blocks], float)
+        mean_mult = float(np.sum(np.asarray(nat.mult, float) * dur) / np.sum(dur))
+        return 24.0 * mean_mult * float(np.median(np.exp(nat.log_a[self.superpixels(sca)])))
 
 
 def get_ice_model(flag, response_path=None, filters=None, order=5) -> IceModel:
@@ -318,13 +289,12 @@ def get_ice_model(flag, response_path=None, filters=None, order=5) -> IceModel:
 
     'thushara'/'released' -> the released model; 'soc' -> the SOC response (needs
     ``response_path``); 'comm' (aliases 'flight'/'v3') -> the commissioning IceResponseModel
-    (``response_path`` optionally a model path/version); 'polyfit' -> the per-band polynomial
-    approx (needs ``filters``); 'none' -> disabled.
+    (``response_path`` optionally a model path/version); 'none' -> disabled.
     """
     key = _MODELS.get(str(flag).lower())
     if key is None:
         raise ValueError(f"unknown ice source {flag!r}; choose 'thushara', 'comm', "
-                         "'soc', 'polyfit', or 'none'")
+                         "'soc', or 'none'")
     if key == "none":
         log.info("ice model disabled (flag=%s)", flag)
         return NoIceModel()
@@ -335,10 +305,5 @@ def get_ice_model(flag, response_path=None, filters=None, order=5) -> IceModel:
         log.info("using commissioning ice model (IceResponseModel %s)", response_path or "default release")
         return CommIceModel(model=response_path)
     true = ReleasedIceModel(response_path=response_path)
-    if key == "polyfit":
-        if filters is None:
-            raise ValueError("polyfit ice model needs filters= (for each band's support)")
-        log.info("using polyfit ice model (order %d) over %s", order, true.response_path)
-        return PolyfitIceModel(true, filters, order=order)
     log.info("using released (thushara) ice model from %s", true.response_path)
     return true

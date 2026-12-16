@@ -4,9 +4,6 @@ Ties the pieces together for both modes described in the spec:
 
 * ``mode = magcor``  -> per-observation, per-effect magcor + ``magcor_total`` and
   ice thickness, written to ``magcor.csv``.
-* ``mode = polyfit`` -> per band/SCA wavecor and an Nth-order polynomial for
-  ``T(l)/T_ref(l)``, with ratio/residual tables written per band.
-
 The config file is copied into the output directory first, for reproducibility.
 """
 
@@ -24,7 +21,6 @@ from .ice import get_ice_model
 from .logging_utils import get_logger
 from .magcor import EFFECTS, compute_magcor
 from .observation import Observation
-from .polyfit import polyfit_ice_band
 from .sed import SALT3SEDModel, FixedSED, synthetic_sed, kgiant_sed
 
 log = get_logger("pipeline")
@@ -144,50 +140,6 @@ def run_magcor(cfg: Config, observations, filters, sn_sed, ice_model,
     log.info("wrote %d magcor rows to %s", len(df), path)
     return df
 
-
-def run_polyfit(cfg: Config, observations, filters, ice_model, grid=None):
-    """Mode = polyfit: fit the true ICE ratio T(t)/T(0) per (band, thickness).
-
-    Iterates over ``polyfit.bands`` x ``polyfit.thicknesses`` (nm). Bands default
-    to the observations' bands, then to the filter source's available bands.
-    """
-    order = cfg.polyfit.get("order", 5)
-    support_frac = cfg.polyfit.get("support_frac", 0.01)
-    thicknesses = cfg.polyfit.get("thicknesses") or [30.0, 90.0, 150.0, 240.0, 300.0]
-    bands = cfg.polyfit.get("bands")
-    if not bands:
-        bands = sorted({o.band for o in observations if o.band}) or filters.available_bands()
-    if not bands:
-        raise ValueError("polyfit mode needs bands (set polyfit.bands, give observations, "
-                         "or use a filter source that lists available_bands)")
-    sca = getattr(ice_model, "sca", None)
-    out = cfg.ensure_output_dir()
-
-    summary = []
-    for band in bands:
-        for thk in thicknesses:
-            try:
-                res = polyfit_ice_band(band, thk, filters, ice_model, order=order,
-                                       sca=sca, support_frac=support_frac, grid=grid)
-            except FileNotFoundError as e:
-                log.warning("skipping %s: missing filter file (%s)", band, e)
-                break  # band's nominal curve is missing; skip all its thicknesses
-            tbl_path = os.path.join(out, f"polyfit_{band}_d{int(thk)}nm.csv")
-            res["table"].to_csv(tbl_path, index=False)
-            summary.append({
-                "band": band, "ice_thick_nm": thk, "sca": sca, "order": order,
-                "residual_rms": res["residual_rms"], "max_abs_residual": res["max_abs_residual"],
-                "support_lo": res["support"][0], "support_hi": res["support"][1],
-                **{f"c{i}": v for i, v in enumerate(res["coeffs"][::-1])},  # c0 + c1*l + ...
-                "table_file": os.path.basename(tbl_path),
-            })
-    df = pd.DataFrame(summary)
-    path = os.path.join(out, "polyfit_summary.csv")
-    df.to_csv(path, index=False)
-    log.info("wrote polyfit summary (%d band/thickness rows) to %s", len(df), path)
-    return df
-
-
 # Run confid etc 
 
 def run_magcor_modelspec(cfg, filters, ice_model, grid, dataset_path) -> pd.DataFrame:
@@ -229,10 +181,7 @@ def run_config(cfg: Config) -> pd.DataFrame:
         return run_magcor(cfg, observations, filters, sn_sed, ice_model,
                           calib_star=calib_star, focal_plane=focal_plane, effects=effects,
                           grid=grid, reference_sca=cfg.reference_sca)
-    if cfg.mode == "polyfit":
-        observations = load_observations(cfg.observations) if dataset or isinstance(cfg.observations, list) else []
-        return run_polyfit(cfg, observations, filters, ice_model, grid=grid)
-    raise ValueError(f"unknown mode {cfg.mode!r}; choose 'magcor' or 'polyfit'")
+    raise ValueError(f"unknown mode {cfg.mode!r}")
 
 
 def run(config_path: str) -> pd.DataFrame:

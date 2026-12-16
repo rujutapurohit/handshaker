@@ -70,7 +70,7 @@ def write_snana_filters(filters, bands, outdir, ice_model=None, thickness_nm=0.0
         wave = np.asarray(bp.wave, dtype=float)
         thru = np.asarray(bp.thru, dtype=float)
         if ice_model is not None and thickness_nm and thickness_nm > 0:
-            ice = ice_model.relative_transmission(thickness_nm, band=band)
+            ice = ice_model.relative_transmission(thickness_nm, band=band, sca=sca)
             thru = thru * np.interp(wave, ice.wave, ice.thru, left=1.0, right=1.0)
         path = os.path.join(outdir, f"{prefix}_{band}.dat")
         with open(path, "w") as f:

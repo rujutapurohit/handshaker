@@ -26,19 +26,18 @@ log = get_logger("config")
 class Config:
     """Parsed Handshaker configuration.
 
-    Sub-sections (``filters``, ``sn_sed``, ``calib_star``, ``ice``, ``polyfit``,
+    Sub-sections (``filters``, ``sn_sed``, ``calib_star``, ``ice``, 
     ``focal_plane``) are kept as plain dicts; :mod:`handshaker.pipeline` turns them
     into objects. This keeps config parsing decoupled from the physics classes.
     """
 
-    mode: str = "magcor"                     # "magcor" or "polyfit"
+    mode: str = "magcor"                     # "magcor"
     output_dir: str = "handshaker_out"
     filters: dict = field(default_factory=lambda: {"source": "synthetic"})
     sn_sed: dict = field(default_factory=lambda: {"model": "synthetic"})
     calib_star: Optional[dict] = None
     ice: dict = field(default_factory=lambda: {"flag": "none"})
     effects: Optional[list] = None
-    polyfit: dict = field(default_factory=dict)
     focal_plane: Optional[dict] = None
     observations: Any = field(default_factory=list)  # inline list or {"path": csv}
     reference_filters: Optional[dict] = None
@@ -89,7 +88,6 @@ class Config:
             "calib_star": self.calib_star,
             "ice": self.ice,
             "effects": self.effects,
-            "polyfit": self.polyfit,
             "focal_plane": self.focal_plane,
             "observations": self.observations,
             "reference_filters": self.reference_filters,

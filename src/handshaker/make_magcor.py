@@ -237,7 +237,7 @@ def main(argv=None):
     m = ap.add_argument_group("ice magcor (--magcor ice)")
     m.add_argument("--filters-dir", help="nominal Roman filter dir")
     m.add_argument("--kgiant", help="K-giant SED path")
-    m.add_argument("--ice", default="thushara", help="ice model flag (thushara|soc|polyfit)")
+    m.add_argument("--ice", default="thushara", help="ice model flag (thushara|soc)")
     ap.add_argument("--write-map", metavar="PATH", help="also write the ice map R(lambda;t) table")
     ap.add_argument("--lenient", action="store_true",
                     help="unknown band-keys -> WAVECOR 0 / SCA 0 instead of exiting")

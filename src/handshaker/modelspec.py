@@ -54,6 +54,37 @@ def mjd_ice_thickness(mjd, rate_nm_per_day=DEFAULT_ICE_RATE_NM_PER_DAY,
     return rate_nm_per_day * ((mjd - epoch0_mjd) % decon_period_days)
 
 
+# Decon duration: the WFI is warm (no science) for this long before each reset of
+# mjd_ice_thickness, i.e. decon k spans [epoch0 + k*period - length, epoch0 + k*period).
+DECON_LENGTH_DAYS = 2.0
+
+
+def in_decon(mjd, decon_length_days=DECON_LENGTH_DAYS,
+             decon_period_days=DECON_PERIOD_DAYS, epoch0_mjd=DECON_EPOCH0_MJD):
+    """True while a decon is running (no exposures). Same cadence as
+    :func:`mjd_ice_thickness`: the decon ends where the thickness resets to 0."""
+    if not 0 < decon_length_days < decon_period_days:
+        raise ValueError("need 0 < decon_length_days < decon_period_days")
+    # phase measured from the decon start, so the start boundary is exact in floating point
+    start0 = epoch0_mjd - decon_length_days
+    return (np.asarray(mjd, dtype=float) - start0) % decon_period_days < decon_length_days
+
+
+def decon_windows(mjd_min, mjd_max, decon_length_days=DECON_LENGTH_DAYS,
+                  decon_period_days=DECON_PERIOD_DAYS, epoch0_mjd=DECON_EPOCH0_MJD):
+    """``[(start, end), ...]`` decon intervals overlapping ``[mjd_min, mjd_max]``;
+    ``end`` is where :func:`mjd_ice_thickness` resets to 0."""
+    k = np.floor((mjd_min - epoch0_mjd) / decon_period_days)
+    out = []
+    while True:
+        end = epoch0_mjd + k * decon_period_days
+        if end - decon_length_days > mjd_max:
+            return out
+        if end > mjd_min:
+            out.append((float(end - decon_length_days), float(end)))
+        k += 1
+
+
 _CID_NAMES = ["CCID", "CID", "SNID"]
 _BAND_NAMES = ["BAND", "FLT", "FILTER"]
 _SCA_NAMES = ["SCA", "DETNUM", "DET"]

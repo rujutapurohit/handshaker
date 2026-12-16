@@ -30,9 +30,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--filters-root", required=True, help="ROMAN_FILTERS directory")
     p.add_argument("--filter-source", default="roman_filters", help="filter source (roman_filters | soc)")
     p.add_argument("--reference-sca", type=int, default=2, help="fixed reference SCA (default 2)")
-    p.add_argument("--ice", default="thushara", choices=["thushara", "soc", "polyfit", "none"],
+    p.add_argument("--ice", default="thushara", choices=["thushara", "soc", "none"],
                    help="ice model (default thushara)")
-    p.add_argument("--order", type=int, default=5, help="polynomial order for --ice polyfit")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--thickness", type=float, help="fixed ice thickness [nm] for every observation")
     g.add_argument("--thickness-from-mjd", action="store_true",
@@ -48,8 +47,7 @@ def main(argv=None) -> int:
     configure("DEBUG" if args.verbose else "INFO")
 
     filters = get_filter(args.filter_source, root=args.filters_root)
-    ice = (get_ice_model("polyfit", filters=filters, order=args.order)
-           if args.ice == "polyfit" else get_ice_model(args.ice))
+    ice = get_ice_model(args.ice)
     spec = load_modelspec(args.modelspec, tree=args.tree)
 
     if args.thickness_from_mjd:

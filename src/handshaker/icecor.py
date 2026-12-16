@@ -16,6 +16,15 @@ Two pieces:
 * :func:`write_ice_map` / :func:`ice_perturbed_bandpass` -- the map itself
   (wavelength x thickness grid, SNANA text table) and the multiplicative
   perturbation applied to a nominal band.
+
+For the simulation side (``snlc_sim.exe`` key
+``DETCOR_MJD: ICE_THICKNESS RATIO <MJD_FILE> <DETCOR_FILE>``):
+
+* :func:`write_thickness_vs_mjd` -- the MJD_FILE: the decon sawtooth of
+  :func:`handshaker.modelspec.mjd_ice_thickness` at its breakpoints.
+* :func:`write_detcor_map` -- the DETCOR_FILE: R(lambda; t) in SNANA's long
+  layout (one row per wavelength x thickness), from any ice model
+  (released / soc / commissioning), one RATIO column per model.
 """
 
 from __future__ import annotations
@@ -25,10 +34,32 @@ import csv
 import numpy as np
 
 from .filters import Transmission, compose
-from .ice import ReleasedIceModel, _load_response
-from .modelspec import mjd_ice_thickness
+from .ice import ReleasedIceModel, _load_response, get_ice_model
+from .modelspec import (DECON_EPOCH0_MJD, DECON_LENGTH_DAYS, DECON_PERIOD_DAYS,
+                        DEFAULT_ICE_RATE_NM_PER_DAY, mjd_ice_thickness)
 
 ICE_COLUMN = "ICE_THICK"
+
+
+def simlib_detnums(path):
+    """(sorted DETNUMs, min MJD, max MJD, n rows without DETNUM) over a SIMLIB's
+    S: rows (S: MJD IDEXPT[*NEXP](DETNUM[,X,Y]) BAND ...)."""
+    import re
+    dets, mjds, n_none = set(), [], 0
+    for line in open(path):
+        w = line.split()
+        if len(w) < 3 or w[0] != "S:":
+            continue
+        mjds.append(float(w[1]))
+        m = re.search(r"\((\d+)", w[2])          # 252(11) -> 11
+        if m:
+            dets.add(int(m.group(1)))
+        else:
+            n_none += 1
+    if not mjds:
+        raise ValueError(f"no S: rows in {path}")
+    return sorted(dets), min(mjds), max(mjds), n_none
+
 
 
 # --------------------------------------------------------------------------
@@ -186,6 +217,114 @@ def write_ice_map(path, response_path=None, wave_unit="A", thicknesses=None):
     return path
 
 
+# --------------------------------------------------------------------------
+# SNANA simulation inputs: DETCOR_MJD's MJD_FILE and DETCOR_FILE
+# --------------------------------------------------------------------------
+MJD_EPS_DAY = 1.0e-4     # width of the drop to 0 at each decon end [days]
+
+
+def write_thickness_vs_mjd(path, mjd_min, mjd_max, rate_nm_per_day=DEFAULT_ICE_RATE_NM_PER_DAY,
+                           decon_period_days=DECON_PERIOD_DAYS, epoch0_mjd=DECON_EPOCH0_MJD,
+                           decon_length_days=DECON_LENGTH_DAYS, prop_name="ICE_THICKNESS",
+                           rates_by_det=None, rate_source=None):
+    if rates_by_det:
+        dets = sorted(int(d) for d in rates_by_det)
+        tabs = {d: thickness_vs_mjd(mjd_min, mjd_max, float(rates_by_det[d]), decon_period_days, epoch0_mjd)
+                for d in dets}
+    else:
+        dets = [None]
+        tabs = {None: thickness_vs_mjd(mjd_min, mjd_max, rate_nm_per_day, decon_period_days, epoch0_mjd)}
+    with open(path, "w") as f:
+        # ... DOCUMENTATION block (unchanged, plus DETNUM / RATES lines) ...
+        f.write("VARNAMES: ROW " + ("DETNUM " if rates_by_det else "") + f"MJD {prop_name}\n")
+        i = 0
+        for d in dets:                       # all rows of detector 1, then detector 2, ...
+            mjd, thk = tabs[d]
+            for m, t in zip(mjd, thk):
+                i += 1
+                f.write(f"ROW: {i} " + (f"{d} " if d is not None else "") + f"{m:.5f} {t:.4f}\n")
+    return tabs[dets[0]]
+
+
+def write_thickness_vs_mjd(path, mjd_min, mjd_max, rate_nm_per_day=DEFAULT_ICE_RATE_NM_PER_DAY,
+                           decon_period_days=DECON_PERIOD_DAYS, epoch0_mjd=DECON_EPOCH0_MJD,
+                           decon_length_days=DECON_LENGTH_DAYS, prop_name="ICE_THICKNESS"):
+    """Write DETCOR_MJD's MJD_FILE: ``VARNAMES: ROW MJD ICE_THICKNESS``."""
+    mjd, thk = thickness_vs_mjd(mjd_min, mjd_max, rate_nm_per_day, decon_period_days, epoch0_mjd)
+    with open(path, "w") as f:
+        f.write("DOCUMENTATION:\n")
+        f.write(f"  PURPOSE: {prop_name} vs. MJD for SNANA DETCOR_MJD key\n")
+        f.write(f"  DECON: rate={rate_nm_per_day:g} nm/day period={decon_period_days:g} d "
+                f"length={decon_length_days:g} d epoch0={epoch0_mjd:.5f} "
+                "(thickness = rate*((MJD-epoch0) mod period); decon = the length days before each reset)\n")
+        f.write("  NOTES: sawtooth breakpoints; SNANA interpolates linearly in MJD\n")
+        f.write(f"  USAGE_KEY:  DETCOR_MJD: {prop_name} <RATIO_NAME> <MJD_FILE> <DETCOR_FILE>\n")
+        f.write("  USAGE_CODE: snlc_sim.exe\n")
+        f.write("DOCUMENTATION_END:\n\n")
+        f.write(f"VARNAMES: ROW MJD {prop_name}\n")
+        for i, (m, t) in enumerate(zip(mjd, thk), start=1):
+            f.write(f"ROW: {i} {m:.5f} {t:.4f}\n")
+    return mjd, thk
+
+
+def build_ice_model(spec):
+    """Ice model from a short spec: ``thushara`` | ``released`` | ``<file>.ecsv`` |
+    ``soc:<file>`` | ``comm`` | ``comm:<path|s3 URI|version>``."""
+    flag, _, src = str(spec).partition(":")
+    if flag.endswith(".ecsv"):
+        flag, src = "released", spec
+    model = get_ice_model(flag, response_path=src or None)
+    if getattr(model, "name", "") == "comm":
+        model.response_path = f"IceResponseModel({src or 'default release'})"
+    return model
+
+
+def write_detcor_map(path, models, thicknesses, sca=10, prop_name="ICE_THICKNESS"):
+    """Write DETCOR_MJD's DETCOR_FILE: R(lambda; t) = T(t)/T(0) in SNANA's long layout.
+
+    ``models``: ``[(column_name, IceModel), ...]``; names start with ``RATIO`` and the
+    first is the one ``DETCOR_MJD`` uses. Per-SCA models (comm) are evaluated at
+    ``sca``; the others ignore it. Wavelength grid = the first model's, Angstrom.
+    Returns ``{name: (min, max) thickness the model really covers}`` for per-SCA
+    models (above ``max`` the commissioning ratio is held flat)."""
+    thick = np.atleast_1d(np.asarray(thicknesses, dtype=float))
+    names = [n for n, _ in models]
+    if len(set(names)) != len(names) or not all(n.startswith("RATIO") for n in names):
+        raise ValueError(f"model column names must be unique and start with RATIO: {names}")
+    wave = np.asarray(models[0][1].relative_transmission(thick[0], sca=sca).wave, dtype=float)
+    if np.any(np.diff(wave) <= 0):
+        raise ValueError("model wavelength grid is not ascending")
+    ratio = np.empty((len(models), thick.size, wave.size))
+    covered = {}
+    for im, (n, model) in enumerate(models):
+        for it, t in enumerate(thick):
+            pert = model.relative_transmission(t, sca=sca)
+            ratio[im, it] = np.interp(wave, pert.wave, pert.thru, left=1.0, right=1.0)
+        if sca in getattr(model, "swept_range", {}):
+            covered[n] = model.swept_range[sca]
+    with open(path, "w") as f:
+        f.write("DOCUMENTATION:\n")
+        f.write(f"PURPOSE: detector-efficiency correction R(WAVE; {prop_name}) = T(p)/T(p0)\n")
+        f.write("FORMAT: long; one row per (WAVE, property); WAVE in Angstrom\n")
+        for n, m in models:
+            f.write(f"MODEL: {n} <- {getattr(m, 'response_path', type(m).__name__)}\n")
+            if getattr(m, "name", "") == "comm":
+                f.write(f"  SCA: {sca} (centre pixel), chromatic only (gray off)\n")
+        f.write(f"GRID: NWAVE={wave.size}  N{prop_name}={thick.size} "
+                f"({thick.min():g}..{thick.max():g})\n")
+        f.write(f"USAGE_KEY: DETCOR_MJD: {prop_name} {names[0]} <MJD_FILE> <DETCOR_FILE>\n")
+        f.write("USAGE_CODE: snlc_sim.exe\n")
+        f.write("DOCUMENTATION_END:\n\n")
+        f.write(f"VARNAMES: ROW WAVE {prop_name} " + " ".join(names) + "\n")
+        row = 0
+        for iw, w in enumerate(wave):
+            for it, t in enumerate(thick):
+                row += 1
+                vals = " ".join(f"{ratio[im, it, iw]:.6f}" for im in range(len(models)))
+                f.write(f"ROW: {row} {w:.2f} {t:.1f} {vals}\n")
+    return covered
+
+
 def main(argv=None):
     """``handshaker-icemap``: dump the ice multiplier grid R(lambda; t).
 
@@ -193,6 +332,12 @@ def main(argv=None):
         handshaker-icemap --tmin 0 --tmax 300 --step 5 -o map.dat
         handshaker-icemap --thickness 137.4 -o one.dat              # single thickness
         handshaker-icemap --native -o map_native.dat                # ecsv columns as-is
+
+    SNANA sim DETCOR_FILE (long layout, any ice model, one RATIO column per --model):
+
+        handshaker-icemap --format detcor --model RATIO_COMM=comm -o roman_ice_map_comm.dat
+        handshaker-icemap --format detcor --model RATIO_COMM=comm:/path/model.h5 \\
+            --model RATIO_THUSHARA=thushara --sca 10 -o both.dat
     """
     import argparse
     p = argparse.ArgumentParser(prog="handshaker-icemap", description=main.__doc__,
@@ -206,10 +351,67 @@ def main(argv=None):
     g.add_argument("--native", action="store_true", help="write the response's own columns")
     p.add_argument("--response", help="response ecsv (default: bundled SCA10)")
     p.add_argument("--wave-unit", choices=["A", "nm"], default="A")
+    p.add_argument("--format", choices=["wide", "detcor"], default="wide",
+                   help="wide: one column per thickness (MAGCOR fitter map); "
+                        "detcor: SNANA DETCOR_MJD long layout for snlc_sim.exe")
+    p.add_argument("--model", action="append", metavar="RATIO_NAME=SPEC",
+                   help="detcor only, repeatable: SPEC = thushara | <file>.ecsv | soc:<file> | "
+                        "comm | comm:<path|s3|version> (default RATIO_THUSHARA=thushara)")
+    p.add_argument("--sca", type=int, default=10, help="detcor: SCA for per-SCA models (comm)")
+    p.add_argument("--prop-name", default="ICE_THICKNESS", help="detcor: property column name")
     a = p.parse_args(argv)
     thick = (None if a.native else a.thickness if a.thickness is not None
              else thickness_grid(a.tmin, a.tmax, a.step))
-    print(f"Wrote ice map {write_ice_map(a.output, a.response, a.wave_unit, thick)}")
+    if a.format == "wide":
+        print(f"Wrote ice map {write_ice_map(a.output, a.response, a.wave_unit, thick)}")
+        return 0
+    if thick is None:
+        p.error("--native is for --format wide")
+    specs = a.model or [f"RATIO_THUSHARA={a.response or 'thushara'}"]
+    if any("=" not in s for s in specs):
+        p.error("--model must be RATIO_NAME=SPEC")
+    models = [(n, build_ice_model(v)) for n, v in (s.split("=", 1) for s in specs)]
+    covered = write_detcor_map(a.output, models, thick, sca=a.sca, prop_name=a.prop_name)
+    for n, (lo, hi) in covered.items():
+        if thick.max() > hi + 1e-6:
+            print(f"WARNING: {n}: model only reaches {hi:.1f} nm on SCA {a.sca}; "
+                  f"rows above that hold the {hi:.1f} nm ratio")
+    print(f"Wrote DETCOR map {a.output}: {len(thick)} {a.prop_name} x columns "
+          f"{[n for n, _ in models]}")
+    return 0
+
+
+def main_mjd(argv=None):
+    """``handshaker-icemjd``: DETCOR_MJD's MJD_FILE, ice thickness vs MJD from the
+    decon model of :func:`handshaker.modelspec.mjd_ice_thickness`
+    (thickness = rate * ((MJD - epoch0) mod period); epoch0 = a decon end).
+
+        handshaker-icemjd --mjd-min 61521.4 --mjd-max 63082 \\
+            --epoch0 61521.4 --period 20 --length 2 --rate 12 -o roman_ice_vs_mjd.dat
+
+    Use the same --epoch0/--period/--length as snana/simlib_mjd_mask.py and the
+    same --epoch0/--period/--rate as the MAGCOR file.
+    """
+    import argparse
+    p = argparse.ArgumentParser(prog="handshaker-icemjd", description=main_mjd.__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--mjd-min", type=float, required=True, help="first MJD (<= earliest observation)")
+    p.add_argument("--mjd-max", type=float, required=True, help="last MJD (>= latest observation)")
+    p.add_argument("--epoch0", type=float, default=DECON_EPOCH0_MJD, help="MJD a decon ends (thickness 0)")
+    p.add_argument("--period", type=float, default=DECON_PERIOD_DAYS, help="decon period [days]")
+    p.add_argument("--length", type=float, default=DECON_LENGTH_DAYS,
+                   help="decon duration [days] (documentation only here; the SIMLIB mask uses it)")
+    p.add_argument("--rate", type=float, default=DEFAULT_ICE_RATE_NM_PER_DAY, help="ice growth [nm/day]")
+    p.add_argument("--prop-name", default="ICE_THICKNESS")
+    p.add_argument("--simlib", default=None, help="take the detectors and MJD range from this SIMLIB")
+    p.add_argument("-o", "--output", default="roman_ice_vs_mjd.dat")
+    a = p.parse_args(argv)
+    if a.mjd_max <= a.mjd_min:
+        p.error("--mjd-max must be > --mjd-min")
+    mjd, thk = write_thickness_vs_mjd(a.output, a.mjd_min, a.mjd_max, a.rate, a.period,
+                                      a.epoch0, a.length, a.prop_name)
+    print(f"Wrote {len(mjd)} rows (MJD {mjd[0]:.3f}-{mjd[-1]:.3f}, {a.prop_name} "
+          f"{thk.min():.1f}-{thk.max():.1f} nm) to {a.output}")
     return 0
 
 
